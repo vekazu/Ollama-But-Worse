@@ -79,6 +79,23 @@ MODELS = {
 }
 SKIP = {"windows", "$recycle.bin", "system volume information", "node_modules", ".git"}
 
+# word in the model's file name: rough Claude equivalent, shown when hovering a tab.
+# Estimates from public benchmarks (Dec 2026) of the base models. Edit as you like.
+COMPARE = {
+    "qwen4": "Claude Sonnet 5.5 on low effort (Sep.28.2026 mid range) model",
+    "holo4": "Claude Opus 4.7 (Apr.16.2026 high end) model, short screen tasks only",
+    "gemma-4-26b": "below Claude Haiku 4.5 (Oct.15.2025 small) model",
+    "qwen3.5-9b": "below Claude Haiku 4.5 (Oct.15.2025 small) model",
+}
+
+
+def comparison(name):
+    name = name.lower().replace(" ", "-")
+    for word, text in COMPARE.items():
+        if word in name:
+            return f"= {text}"
+    return "No Claude comparison for this model"
+
 
 def is_model(file):
     """A loadable .gguf: not a vision file or a later part of a split model."""
@@ -90,12 +107,18 @@ def is_model(file):
             and (not part or part.group(1) == "00001"))
 
 
+FOUND = {}  # folder: model path, so hovering does not search the drive again
+
+
 def named_model(folder):
     """Path of the exact model that belongs to a named folder, or None."""
+    if folder in FOUND and os.path.exists(FOUND[folder]):
+        return FOUND[folder]
     files = glob.glob(os.path.join(HOME, "models", folder, "**", "*.gguf"), recursive=True)
     for file in sorted(files):
         name = os.path.basename(file).lower()
         if is_model(name) and all(word in name for word in MODELS[folder][1]):
+            FOUND[folder] = file
             return file
 
 
@@ -594,7 +617,7 @@ class App:
         # square tab boxes: big name, small grey chat name under it
         bar = tk.Frame(root)
         bar.pack(fill="x", padx=8)
-        self.tabs, self.tip = {}, None
+        self.tabs, self.tip, self.tip_role = {}, None, None
         self.tab_bar, self.extra, self.count = bar, {}, 0
         for role in ("Google", "Jarvis"):
             self.add_box(role)
@@ -633,9 +656,11 @@ class App:
         chat.pack(padx=4)
         for widget in (box, name, chat):
             widget.bind("<Button-1>", lambda e: self.select(role))
+        for widget in filter(None, (box, name, chat, close)):
             widget.bind("<Enter>", lambda e: self.show_tip(role))
-            widget.bind("<Motion>", lambda e: self.move_tip())
-            widget.bind("<Leave>", lambda e: self.hide_tip())
+            widget.bind("<Motion>", lambda e: self.show_tip(role))
+            # wait a moment: moving between the labels of one tab is not leaving it
+            widget.bind("<Leave>", lambda e: self.root.after(50, self.check_tip, role))
         self.tabs[role] = (box, name, chat, close)
 
     def add_chat(self, source, model, title):
@@ -675,31 +700,55 @@ class App:
         evil = self.mode == "abliterated"
         return self.agents[role, evil, bad]
 
-    def model_name(self, role):
-        path = self.agent(role).model_path()
-        return os.path.basename(path)[:-5] if path else "No model installed"
+    def tip_text(self, role):
+        agent = self.agent(role)
+        path = agent.model_path()
+        if path:
+            name = os.path.basename(path)[:-5]
+            return f"{name}\n{comparison(name)}"
+        name = MODELS[agent.name][0]
+        return f"{name} (not installed)\n{comparison(name)}"
 
     def show_tip(self, role):
-        self.hide_tip()
-        self.tip = tk.Toplevel(self.root)
-        self.tip.overrideredirect(True)
-        tk.Label(self.tip, text=self.model_name(role), bg="white", relief="solid", bd=1,
-                 font=("Segoe UI", 9), padx=6, pady=3).pack()
-        self.move_tip()
+        if role not in self.tabs:
+            return
+        if not self.tip or self.tip_role != role:
+            self.hide_tip()
+            self.tip, self.tip_role = tk.Toplevel(self.root), role
+            self.tip.withdraw()  # stay hidden until it is in place
+            self.tip.overrideredirect(True)
+            self.tip.attributes("-topmost", True)  # not behind the window after a click
+            tk.Label(self.tip, text=self.tip_text(role), bg="white", relief="solid", bd=1,
+                     font=("Segoe UI", 9), padx=6, pady=3, justify="left").pack()
+            self.move_tip()
+            self.tip.deiconify()
+        else:
+            self.move_tip()
+
+    def check_tip(self, role):
+        """Hides the tip only when the pointer has really left that tab."""
+        if self.tip_role != role or role not in self.tabs:
+            return
+        under = self.root.winfo_containing(*self.root.winfo_pointerxy())
+        box = str(self.tabs[role][0])
+        if not under or not (str(under) == box or str(under).startswith(box + ".")):
+            self.hide_tip()
 
     def move_tip(self):
-        if self.tip:  # bottom right of the mouse pointer
+        if self.tip:  # bottom right of the mouse pointer, kept on the screen
             self.tip.update_idletasks()
-            x = self.root.winfo_pointerx() + 14
-            self.tip.geometry(f"+{x}+{self.root.winfo_pointery() + 16}")
+            x, y = self.root.winfo_pointerxy()
+            x = min(x + 14, self.root.winfo_screenwidth() - self.tip.winfo_reqwidth() - 4)
+            self.tip.geometry(f"+{x}+{y + 16}")
 
     def hide_tip(self):
         if self.tip:
             self.tip.destroy()
-            self.tip = None
+        self.tip, self.tip_role = None, None
 
     def set_mode(self, mode):
         self.mode = mode
+        self.hide_tip()
         self.root.after(10, self.show)
 
     def show(self):
@@ -774,6 +823,7 @@ class App:
 
     def on_desktop(self, action):
         # hide this window so it is not captured, clicked or typed into
+        self.root.after(0, self.hide_tip)
         self.root.after(0, self.root.iconify)
         time.sleep(0.8)
         try:
