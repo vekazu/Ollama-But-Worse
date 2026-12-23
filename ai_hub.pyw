@@ -46,6 +46,14 @@ GEMMA_VISION = part("Information/Google", "unsloth/gemma-4-26B-A4B-it-GGUF", "mm
 E4B_VISION = part("BadPC/Normal", "mradermacher/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it.mmproj-f16.gguf")
 
 # words must be in the file name; sizes are download GB
+# model: (AI that uses it, where it is used)
+CARDS = {
+    "gemma26": ("Google + Jarvis", "Research and Agent modes"),
+    "shodan": ("Shodan", "Research mode, abliterated"),
+    "ultron": ("Ultron", "Agent mode, abliterated"),
+    "e4b": ("Dum-E", "Bad PC mode, normal"),
+    "e4b_heretic": ("Dum-E abliterated", "Bad PC mode, abliterated"),
+}
 MODELS = {
     "gemma26": dict(
         name="Gemma 4 26B A4B (Google + Jarvis)", size=12.7, context=32768,
@@ -232,7 +240,7 @@ class Library:
             steps.append(f'curl.exe -f -L -C - -o "{target}.part" "{item[2]}" && move /y "{target}.part" "{target}"')
         if steps:
             command = " && ".join(steps)
-            self.jobs[key] = subprocess.Popen(f'cmd /s /c "({command}) || pause"',
+            self.jobs[key] = subprocess.Popen(f'cmd /s /c "title Installing {CARDS[key][0]} & ({command}) || pause"',
                                               creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
 
 
@@ -357,19 +365,25 @@ class ModelRow:
 
     def __init__(self, app, parent, key, spec, on_start=None):
         self.app, self.key, self.spec, self.start_button = app, key, spec, None
-        self.frame = ttk.Frame(parent, padding=(4, 3))
-        self.frame.pack(fill="x")
+        ai, use = CARDS[key] if key else (spec["name"], spec["path"])
+        self.ai = ai if key else ""
+        self.frame = tk.Frame(parent, highlightthickness=1, highlightbackground="#adadad")
+        self.frame.pack(fill="x", pady=4)
+        right = ttk.Frame(self.frame, padding=8)
+        right.pack(side="right")
+        self.button = ttk.Button(right, width=28, command=self.press)
+        self.button.pack(fill="x")
         if on_start:
-            self.start_button = ttk.Button(self.frame, text="Start chat", command=lambda: on_start(self))
-            self.start_button.pack(side="right", padx=(6, 0))
-        self.button = ttk.Button(self.frame, width=14, command=self.press)
-        self.button.pack(side="right")
-        size = f"  ({spec['size']} GB + {spec['vision_size']} GB pictures)" if key else ""
-        name = ttk.Label(self.frame, text=spec["name"] + size)
-        name.pack(side="left")
-        if "path" in spec:
-            tooltip(name, lambda: spec["path"])
-        self.warning = tk.Label(self.frame, fg="#b45309")
+            self.start_button = ttk.Button(right, text="Start chat", command=lambda: on_start(self))
+            self.start_button.pack(fill="x", pady=(4, 0))
+        text = ttk.Frame(self.frame, padding=(10, 6))
+        text.pack(side="left", fill="x", expand=True)
+        ttk.Label(text, text=ai, font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        ttk.Label(text, text=use, foreground="#555555", wraplength=430).pack(anchor="w")
+        if key:
+            detail = f"{spec['name'].split(' (')[0]}  |  {spec['size']} GB + {spec['vision_size']} GB pictures"
+            ttk.Label(text, text=detail, foreground="#777777").pack(anchor="w")
+        self.warning = tk.Label(text, fg="#b45309")
         tooltip(self.warning, lambda: NOT_INSIDE)
         self.refresh()
 
@@ -390,18 +404,21 @@ class ModelRow:
             text, ok = ("Searching..." if searching else "Install"), not searching
         else:
             text, ok = "Load", bool(path)
+        self.action = text
+        if self.ai and text in ("Install", "Load", "Unload"):
+            text = f"{text} {self.ai}"
         self.button.config(text=text, state="normal" if ok else "disabled")
         if self.start_button:
             self.start_button.config(state="normal" if path else "disabled")
         if path and not inside_app(path):
             self.warning.config(text="\u26a0 warning")
-            self.warning.pack(side="left", padx=8)
+            self.warning.pack(anchor="w")
         else:
             self.warning.pack_forget()
         self.frame.after(700, self.refresh)
 
     def press(self):
-        action = str(self.button.cget("text"))
+        action = self.action
         path = self.app.library.path(self.spec)
         if action == "Install":
             self.app.library.install(self.key)
@@ -914,14 +931,14 @@ class App:
         return window, inner, bottom
 
     def model_window(self, startup=False):
-        window, inner, bottom = self.scroll_window("Load models into RAM", "720x300")
+        window, inner, bottom = self.scroll_window("Load models into RAM", "760x560")
         ttk.Label(inner, text="Choose what to load now. Each loaded model uses RAM.").pack(anchor="w")
         for key, spec in MODELS.items():
             ModelRow(self, inner, key, spec)
         ttk.Button(bottom, text="Skip" if startup else "Close", command=window.destroy).pack(side="right")
 
     def new_chat(self):
-        window, inner, bottom = self.scroll_window("New chat", "800x500")
+        window, inner, bottom = self.scroll_window("New chat", "800x600")
         kind = tk.StringVar(value="Research")
         choice = ttk.Frame(inner)
         choice.pack(anchor="w", pady=(0, 6))
