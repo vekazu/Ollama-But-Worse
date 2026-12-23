@@ -79,13 +79,13 @@ MODELS = {
 }
 SKIP = {"windows", "$recycle.bin", "system volume information", "node_modules", ".git"}
 
-# word in the model's file name: rough Claude equivalent, shown when hovering a tab.
+# word in the model's file name: rough Claude, Gemini or ChatGPT equivalent, shown when hovering a tab.
 # Estimates from public benchmarks (Dec 2026) of the base models. Edit as you like.
 COMPARE = {
     "qwen4": "Claude Sonnet 5.5 on low effort (Sep.28.2026 mid range) model",
     "holo4": "Claude Opus 4.7 (Apr.16.2026 high end) model, short screen tasks only",
-    "gemma-4-26b": "below Claude Haiku 4.5 (Oct.15.2025 small) model",
-    "qwen3.5-9b": "below Claude Haiku 4.5 (Oct.15.2025 small) model",
+    "gemma-4-26b": "Gemini 2.5 Flash (Jun.17.2025 mid range) model",
+    "qwen3.5-9b": "ChatGPT GPT-5 nano (Aug.7.2025 small) model",
 }
 
 
@@ -94,7 +94,7 @@ def comparison(name):
     for word, text in COMPARE.items():
         if word in name:
             return f"= {text}"
-    return "No Claude comparison for this model"
+    return "No comparison for this model"
 
 
 def is_model(file):
