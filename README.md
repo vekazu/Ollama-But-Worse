@@ -1,4 +1,6 @@
 
+
+everything you need installed is Python to run this on windows
 # Ollama But Worse
 
  - it has some bloat
