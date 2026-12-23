@@ -1,1 +1,2 @@
-Jarvis is your visually trained Ai model.
+Jarvis is the same Model as Google,
+but works as an Agent / Coder.
