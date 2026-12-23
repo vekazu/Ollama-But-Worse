@@ -21,6 +21,10 @@ HOME = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.join(HOME, "llama", "llama-server.exe")
 MAX_STEPS = 15  # tool rounds per message
 MAX_OUTPUT = 8000  # characters returned by a tool
+MAX_FILE = 20000  # characters read from an attached file
+
+# effort: (think first, thinking token limit, -1 is unlimited)
+EFFORT = {"Low": (False, 0), "Medium": (True, 2048), "High": (True, -1)}
 
 # voice input: whisper.cpp program and its speech model
 WHISPER = os.path.join(HOME, "whisper", "whisper-cli.exe")
@@ -551,29 +555,59 @@ class AgentTab:
         row = ttk.Frame(self.frame)
         row.pack(side="bottom", fill="x", pady=(4, 0))
         ttk.Label(row, text="Enter sends  |  Shift+Enter new line", foreground="#777777").pack(side="left")
+        self.effort = tk.StringVar(value="Medium")
+        ttk.Combobox(row, textvariable=self.effort, values=list(EFFORT), width=8,
+                     state="readonly").pack(side="right")
+        ttk.Label(row, text=model["name"].split(" (")[0], foreground="#555555").pack(side="right", padx=6)
         ttk.Button(row, text="Clear chat", command=self.reset).pack(side="right", padx=6)
         ttk.Button(row, text="Copy last answer", command=self.copy).pack(side="right")
 
-        box = tk.Frame(self.frame, bg="white", highlightthickness=1,
-                       highlightbackground="#adadad", highlightcolor="#0078d4")
-        box.pack(side="bottom", fill="x", pady=(8, 0))
-        self.button = ttk.Button(box, text="Send", command=self.send)
-        self.button.pack(side="right", padx=(4, 8), pady=8, anchor="s")
-        self.stop = ttk.Button(box, text="Stop", command=self.cancel.set, state="disabled")
-        self.stop.pack(side="right", pady=8, anchor="s")
-        self.attach = ttk.Button(box, text="Add picture", command=self.add_picture)
-        self.attach.pack(side="right", padx=4, pady=8, anchor="s")
-        self.mic = ttk.Button(box, width=18, command=lambda: app.voice.press(self))
-        self.mic.pack(side="right", pady=8, anchor="s")
-        self.entry = tk.Text(box, height=3, wrap="word", font=("Segoe UI", 11), relief="flat",
-                             bd=0, padx=10, pady=8, undo=True)
-        self.entry.pack(side="left", fill="both", expand=True)
+        # rounded message box: text on top, + at the left, voice, stop, send at the right
+        shell = tk.Canvas(self.frame, height=130, highlightthickness=0,
+                          bg=ttk.Style().lookup("TFrame", "background"))
+        shell.pack(side="bottom", fill="x", pady=(8, 0))
+        box = tk.Frame(shell, bg="white")
+        inner = shell.create_window(14, 8, window=box, anchor="nw")
+
+        def draw(event):
+            w, h, r = event.width - 1, event.height - 1, 22
+            shell.delete("edge")
+            shell.create_polygon(r, 0, r, 0, w - r, 0, w - r, 0, w, 0, w, r, w, r, w, h - r, w, h - r,
+                                 w, h, w - r, h, w - r, h, r, h, r, h, 0, h, 0, h - r, 0, h - r,
+                                 0, r, 0, r, 0, 0, smooth=True, fill="white", outline="#c8c8c8", tags="edge")
+            shell.tag_lower("edge")
+            shell.itemconfig(inner, width=w - 28)
+
+        shell.bind("<Configure>", draw)
+        box.bind("<Configure>", lambda e: shell.config(height=box.winfo_reqheight() + 18))
+
+        bar = tk.Frame(box, bg="white")
+        bar.pack(side="bottom", fill="x", pady=(2, 0))
+        plus = tk.Button(bar, text="+", command=self.add_menu, width=2, relief="solid", bd=1, bg="white",
+                         activebackground="#eeeeee", cursor="hand2", font=("Segoe UI", 18, "bold"), pady=0)
+        plus.pack(side="left")
+        tooltip(plus, lambda: "Add files or pictures")
+        self.attached = tk.Label(bar, bg="white", fg="#666666", font=("Segoe UI", 9), cursor="hand2")
+        self.attached.pack(side="left", padx=8)
+        self.attached.bind("<Button-1>", lambda e: self.clear_attached())
+        # packed from the right, so they read Voice, Stop, Send
+        self.button = ttk.Button(bar, text="Send", command=self.send)
+        self.button.pack(side="right", padx=(4, 0))
+        self.stop = ttk.Button(bar, text="Stop", command=self.cancel.set, state="disabled")
+        self.stop.pack(side="right", padx=4)
+        self.mic = ttk.Button(bar, width=16, command=lambda: app.voice.press(self))
+        self.mic.pack(side="right")
+
+        self.entry = tk.Text(box, height=2, wrap="word", font=("Segoe UI", 11), relief="flat",
+                             bd=0, padx=6, pady=6, undo=True, highlightthickness=0)
+        self.entry.pack(side="top", fill="both", expand=True)
         self.hint = tk.Label(self.entry, text=f"Message {title}...", bg="white", fg="#999999",
                              font=("Segoe UI", 11), cursor="xterm")
         self.hint.bind("<Button-1>", lambda e: self.entry.focus_set())
         self.entry.bind("<KeyRelease>", lambda e: self.update_hint())
         self.entry.bind("<Return>", lambda e: self.send() or "break")
         self.entry.bind("<Shift-Return>", lambda e: None)
+        self.entry.bind("<<Paste>>", self.paste)
 
         self.log = scrolledtext.ScrolledText(self.frame, wrap="word", state="disabled",
                                              font=("Segoe UI", 11), padx=12, pady=10,
@@ -592,6 +626,7 @@ class AgentTab:
         if not self.frame.winfo_exists():
             return
         text, ok = self.app.voice.label(self)
+        text = "Voice" if text == "Record voice" else text
         self.mic.config(text=text, state="normal" if ok else "disabled")
         self.frame.after(500, self.refresh_mic)
 
@@ -609,7 +644,7 @@ class AgentTab:
         if self.entry.get("1.0", "end").strip():
             self.hint.place_forget()
         else:
-            self.hint.place(x=12, y=8)
+            self.hint.place(x=6, y=6)
 
     def tokens(self, count, seconds):
         def apply():
@@ -621,13 +656,19 @@ class AgentTab:
         if self.busy:
             return
         self.history = [{"role": "system", "content": self.prompt}]
-        self.answer, self.picture = "", None
-        self.attach.config(text="Add picture")
+        self.answer = ""
+        self.clear_attached()
         self.bubble.place_forget()
         self.bar["value"] = 0
         self.usage.config(text=f"Context: 0 / {self.model['context']:,} tokens (0%)")
         self.update_hint()
         self.render()
+
+    def add_menu(self):
+        menu = tk.Menu(self.frame, tearoff=False)
+        menu.add_command(label="Add picture", command=self.add_picture)
+        menu.add_command(label="Add files", command=self.add_files)
+        menu.tk_popup(*self.frame.winfo_pointerxy())
 
     def add_picture(self):
         path = filedialog.askopenfilename(filetypes=[("Pictures", "*.png *.jpg *.jpeg")])
@@ -636,7 +677,63 @@ class AgentTab:
         kind = "png" if path.lower().endswith(".png") else "jpeg"
         with open(path, "rb") as file:
             self.picture = f"data:image/{kind};base64," + base64.b64encode(file.read()).decode()
-        self.attach.config(text="Picture added")
+        self.show_attached()
+
+    def paste(self, event=None):
+        """A copied picture becomes an attachment; text pastes as usual."""
+        try:
+            has = ctypes.windll.user32.IsClipboardFormatAvailable
+            if has(13) or not has(8):  # 13 is text, 8 is picture
+                return None
+        except AttributeError:  # not Windows
+            return None
+        threading.Thread(target=self.read_clipboard, daemon=True).start()
+        return "break"
+
+    def read_clipboard(self):
+        path = os.path.join(tempfile.gettempdir(), "ai_hub_paste.png")
+        script = "$i = Get-Clipboard -Format Image; if ($i) { $i.Save($env:AIHUB_PASTE) }"
+        try:
+            subprocess.run(["powershell", "-STA", "-NoProfile", "-Command", script], timeout=30,
+                           env={**os.environ, "AIHUB_PASTE": path},
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            with open(path, "rb") as file:
+                picture = "data:image/png;base64," + base64.b64encode(file.read()).decode()
+            os.remove(path)
+        except (OSError, subprocess.SubprocessError) as error:
+            self.app.root.after(0, messagebox.showerror, "Paste", f"Could not paste the picture: {error}")
+            return
+
+        def attach():
+            self.picture = picture
+            self.show_attached()
+
+        self.app.root.after(0, attach)
+
+    def add_files(self):
+        for path in filedialog.askopenfilenames():
+            name = os.path.basename(path)
+            try:
+                with open(path, encoding="utf-8", errors="replace") as file:
+                    text = file.read(MAX_FILE + 1)
+            except OSError as error:
+                messagebox.showerror("Add files", str(error))
+                continue
+            if "\0" in text:
+                messagebox.showerror("Add files", f"{name} is not a text file.")
+                continue
+            if len(text) > MAX_FILE:
+                text = text[:MAX_FILE] + "\n(file cut off here)"
+            self.files.append((name, text))
+        self.show_attached()
+
+    def show_attached(self):
+        names = [name for name, _ in self.files] + (["picture"] if self.picture else [])
+        self.attached.config(text=f"{', '.join(names)[:60]}  \u00d7" if names else "")
+
+    def clear_attached(self):
+        self.files, self.picture = [], None
+        self.show_attached()
 
     def render(self):
         """Redraws the chat from the model's memory, so both always match."""
@@ -652,8 +749,8 @@ class AgentTab:
                 continue
             if role == "user":
                 self.log.insert("end", "You: ", "you")
-                self.log.insert("end", content if isinstance(content, str)
-                                else f"(picture) {content[0]['text']}")
+                self.log.insert("end", message.get("_show") or (
+                    content if isinstance(content, str) else f"(picture) {content[0]['text']}"))
             elif content:
                 self.log.insert("end", f"{self.title}: ", "ai")
                 self.log.insert("end", content)
@@ -702,6 +799,7 @@ class AgentTab:
 
         def save():
             message["content"] = box.get("1.0", "end").strip()
+            message.pop("_show", None)
             window.destroy()
             self.render()
 
@@ -744,21 +842,23 @@ class AgentTab:
 
     def send(self):
         text = self.entry.get("1.0", "end").strip()
-        if not (text or self.picture) or self.busy:
+        if not (text or self.picture or self.files) or self.busy:
             return
         self.entry.delete("1.0", "end")
         self.update_hint()
         self.cancel.clear()
         self.set_busy(True)
-        content = text
+        content = text + "".join(f"\n\nFile {name}:\n```\n{body}\n```" for name, body in self.files)
+        show = text + "".join(f"  [file: {name}]" for name, _ in self.files)
         if self.picture:
-            content = [{"type": "text", "text": text or "Describe this picture."},
+            content = [{"type": "text", "text": content or "Describe this picture."},
                        {"type": "image_url", "image_url": {"url": self.picture}}]
-            self.picture = None
-            self.attach.config(text="Add picture")
-        self.history.append({"role": "user", "content": content})
+            show = f"(picture) {show}"
+        self.history.append({"role": "user", "content": content, "_show": show})
+        self.clear_attached()
         self.render()
         self.total, self.started = 0, time.time()
+        self.thinking = EFFORT[self.effort.get()]  # read here: Tk is not thread safe
         self.tokens(0, 0)
         threading.Thread(target=self.run, daemon=True).start()
 
@@ -771,7 +871,9 @@ class AgentTab:
         """One model reply, shown live. Returns the message for the history."""
         sent = [{k: v for k, v in m.items() if not k.startswith("_")} for m in self.history]
         tools = [t for t in self.tools if t != "see_screen" or self.server.vision]
+        think, budget = self.thinking
         body = {"messages": sent, "tools": [schema(t) for t in tools],
+                "chat_template_kwargs": {"enable_thinking": think}, "thinking_budget_tokens": budget,
                 "stream": True, "stream_options": {"include_usage": True},
                 "timings_per_token": True}
         req = urllib.request.Request(self.server.url + "/v1/chat/completions", json.dumps(body).encode(),
