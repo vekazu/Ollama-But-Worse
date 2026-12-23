@@ -1,7 +1,7 @@
 
 # Ollama But Worse
 
- - it has some bloat called Python and Llama
+ - it has some bloat
  - is a project for me to make an Ai "control pannel"
 
 Models used:
