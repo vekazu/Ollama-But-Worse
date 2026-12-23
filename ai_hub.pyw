@@ -1,6 +1,7 @@
 """AI Hub: local agents in one window, run by llama.cpp from the same drive."""
 import atexit
 import base64
+import ctypes
 import glob
 import html
 import io
@@ -9,6 +10,7 @@ import os
 import re
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -19,6 +21,12 @@ HOME = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.path.join(HOME, "llama", "llama-server.exe")
 MAX_STEPS = 15  # tool rounds per message
 MAX_OUTPUT = 8000  # characters returned by a tool
+
+# voice input: whisper.cpp program and its speech model
+WHISPER = os.path.join(HOME, "whisper", "whisper-cli.exe")
+WHISPER_ZIP = "https://github.com/ggml-org/whisper.cpp/releases/download/b5454/whisper-bin-x64.zip"
+VOICE_MODEL = os.path.join(HOME, "models", "Voice", "ggml-large-v3-turbo-q8_0.bin")
+VOICE_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin"
 
 INFO = ["fetch_url"]
 FILES = ["list_files", "read_file", "write_file", "run_command"]
@@ -360,6 +368,102 @@ def tooltip(widget, text):
     widget.bind("<Destroy>", hide)
 
 
+class Voice:
+    """Records the microphone with Windows and turns it into text."""
+
+    def __init__(self, app):
+        self.app, self.job = app, None
+        self.tab, self.busy = None, False  # tab being recorded for
+        self.wav = os.path.join(tempfile.gettempdir(), "ai_hub_voice.wav")
+
+    def installed(self):
+        return os.path.exists(WHISPER) and os.path.exists(VOICE_MODEL)
+
+    def label(self, tab):
+        if self.job and self.job.poll() is None:
+            return "Installing voice...", False
+        if not self.installed():
+            return "Install voice", True
+        if self.busy:
+            return "Writing text...", False
+        if self.tab:
+            return ("Stop recording", True) if self.tab is tab else ("Record voice", False)
+        return "Record voice", True
+
+    def press(self, tab):
+        try:
+            if not self.installed():
+                self.install()
+            elif self.tab:
+                self.stop()
+            else:
+                self.start(tab)
+        except Exception as error:
+            self.tab = None
+            messagebox.showerror("Voice", str(error))
+
+    def install(self):
+        folder, zipped = os.path.dirname(WHISPER), os.path.join(HOME, "whisper.zip")
+        os.makedirs(folder, exist_ok=True)
+        os.makedirs(os.path.dirname(VOICE_MODEL), exist_ok=True)
+        steps = []
+        if not os.path.exists(WHISPER):
+            steps += [f'curl.exe -f -L -o "{zipped}" "{WHISPER_ZIP}"',
+                      f'tar.exe -xf "{zipped}" -C "{folder}" --strip-components=1', f'del "{zipped}"']
+        if not os.path.exists(VOICE_MODEL):
+            steps += [f'curl.exe -f -L -C - -o "{VOICE_MODEL}.part" "{VOICE_URL}"',
+                      f'move /y "{VOICE_MODEL}.part" "{VOICE_MODEL}"']
+        command = " && ".join(steps)
+        self.job = subprocess.Popen(f'cmd /s /c "title Installing voice input & ({command}) || pause"',
+                                    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+
+    def mci(self, command):
+        winmm = ctypes.windll.winmm
+        code = winmm.mciSendStringW(command, None, 0, None)
+        if code:
+            text = ctypes.create_unicode_buffer(256)
+            winmm.mciGetErrorStringW(code, text, 256)
+            raise RuntimeError(f"Microphone: {text.value}")
+
+    def start(self, tab):
+        self.mci("open new type waveaudio alias mic")
+        try:  # 16 kHz mono, what whisper expects
+            self.mci("set mic time format ms bitspersample 16 channels 1 "
+                     "samplespersec 16000 bytespersec 32000 alignment 2")
+            self.mci("record mic")
+        except RuntimeError:
+            self.mci("close mic")
+            raise
+        self.tab = tab
+
+    def stop(self):
+        tab = self.tab
+        try:
+            self.mci("stop mic")
+            self.mci(f'save mic "{self.wav}"')
+        finally:
+            self.mci("close mic")
+            self.tab = None
+        self.busy = True
+        threading.Thread(target=self.write, args=(tab,), daemon=True).start()
+
+    def write(self, tab):
+        try:
+            result = subprocess.run([WHISPER, "-m", VOICE_MODEL, "-f", self.wav, "-l", "auto", "-nt", "-np"],
+                                    capture_output=True, encoding="utf-8", errors="replace", timeout=600,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if result.returncode:
+                raise RuntimeError(result.stderr[-500:] or f"Exit code {result.returncode}")
+            text = " ".join(result.stdout.split())
+            self.app.root.after(0, tab.add_text, text)
+        except Exception as error:
+            self.app.root.after(0, messagebox.showerror, "Voice", str(error))
+        finally:
+            self.busy = False
+            if os.path.exists(self.wav):
+                os.remove(self.wav)
+
+
 class ModelRow:
     """Name, warning and one button that is Install, Load or Unload."""
 
@@ -459,6 +563,8 @@ class AgentTab:
         self.stop.pack(side="right", pady=8, anchor="s")
         self.attach = ttk.Button(box, text="Add picture", command=self.add_picture)
         self.attach.pack(side="right", padx=4, pady=8, anchor="s")
+        self.mic = ttk.Button(box, width=18, command=lambda: app.voice.press(self))
+        self.mic.pack(side="right", pady=8, anchor="s")
         self.entry = tk.Text(box, height=3, wrap="word", font=("Segoe UI", 11), relief="flat",
                              bd=0, padx=10, pady=8, undo=True)
         self.entry.pack(side="left", fill="both", expand=True)
@@ -480,6 +586,24 @@ class AgentTab:
         self.bubble = tk.Label(self.log, bg="#f5f5f5", relief="solid", bd=1, padx=10, pady=5,
                                font=("Segoe UI", 9), justify="center")
         self.reset()
+        self.refresh_mic()
+
+    def refresh_mic(self):
+        if not self.frame.winfo_exists():
+            return
+        text, ok = self.app.voice.label(self)
+        self.mic.config(text=text, state="normal" if ok else "disabled")
+        self.frame.after(500, self.refresh_mic)
+
+    def add_text(self, text):
+        """Puts spoken text in the message box so it can be checked before sending."""
+        if not self.frame.winfo_exists():
+            return
+        if self.entry.get("1.0", "end").strip():
+            text = " " + text
+        self.entry.insert("end-1c", text)
+        self.update_hint()
+        self.entry.focus_set()
 
     def update_hint(self):
         if self.entry.get("1.0", "end").strip():
@@ -770,6 +894,7 @@ class App:
         self.folder = os.path.expanduser("~")
         self.shot = None
         self.library, self.pool = Library(), Pool()
+        self.voice = Voice(self)
         root.title("AI Hub")
         root.geometry("980x680")
 
@@ -866,7 +991,7 @@ class App:
         self.show()
 
     def close_chat(self, key):
-        if self.chats[key][0].busy:
+        if self.chats[key][0].busy or self.voice.tab is self.chats[key][0]:
             return
         self.chats.pop(key)[0].frame.destroy()
         if self.chats:
