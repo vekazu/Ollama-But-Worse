@@ -1,7 +1,8 @@
 
-# Ollama But Worse
 
 everything you need installed is Python to run this on windows
+# Ollama But Worse
+
  - it has some bloat
  - is a project for me to make an Ai "control pannel"
 
