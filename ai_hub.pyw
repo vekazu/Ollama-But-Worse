@@ -36,10 +36,8 @@ AGENTS = {
     ("Google", True, False): ("Abliterated/Shodan", INFO, INFO_PROMPT),
     ("Jarvis", False, False): ("Normal Models/Jarvis", PC, PC_PROMPT),
     ("Jarvis", True, False): ("Abliterated/Ultron", PC, PC_PROMPT),
-    ("Google", False, True): ("BadPC/Normal", INFO, INFO_PROMPT),
-    ("Google", True, True): ("BadPC/Abliterated", INFO, INFO_PROMPT),
+    ("Google", False, True): ("BadPC/Abliterated", INFO, INFO_PROMPT),
     ("Jarvis", False, True): ("BadPC/Normal", FILES, LOW_PROMPT),
-    ("Jarvis", True, True): ("BadPC/Abliterated", FILES, LOW_PROMPT),
 }
 
 TOOL_ARGS = {
@@ -76,7 +74,6 @@ MODELS = {
     "Abliterated/Shodan": ("Huihui Gemma 4 26B A4B abliterated", ["gemma-4-26b", "abliterated"]),
     "Normal Models/Jarvis": ("Holo4 35B-A3B", ["holo4"]),
     "Abliterated/Ultron": ("Qwen4 35B-A3B Cloudroom", ["qwen4", "cloudroom"]),
-    "Normal Models/Coder": ("Qwen3.8 27B", ["qwen3.8-27b"]),
     "BadPC/Normal": ("Qwen3.5 9B", ["qwen3.5-9b"]),
     "BadPC/Abliterated": ("Huihui Qwen3.5 9B abliterated", ["qwen3.5-9b", "abliterated"]),
 }
@@ -111,6 +108,10 @@ def scan_drives():
             for file in files:
                 if is_model(file):
                     yield os.path.join(folder, file)
+
+
+def context_size(folder):
+    return 16384 if folder.startswith("BadPC") else 32768
 
 
 class Server:
@@ -154,6 +155,11 @@ class Server:
                 break
             try:
                 urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=2)
+                try:  # some models allow less than was asked for
+                    with urllib.request.urlopen("http://127.0.0.1:8080/props", timeout=5) as res:
+                        context = json.load(res)["default_generation_settings"]["n_ctx"]
+                except (OSError, KeyError, ValueError):
+                    pass
                 self.name = model
                 self.model = os.path.basename(model)[:-5]
                 self.context = int(context)
@@ -234,7 +240,7 @@ class AgentTab:
         self.answer = ""
         self.bubble.place_forget()
         self.bar["value"] = 0
-        self.usage.config(text="Context: empty")
+        self.usage.config(text=f"Context: 0 / {context_size(self.name):,} tokens (0%)")
         self.update_hint()
         self.render()
 
@@ -510,8 +516,10 @@ class AgentTab:
             model = self.model_path()
             if not model:
                 raise RuntimeError(f"{MODELS[self.name][0]} is not in models\\{self.name}")
-            context = "16384" if self.name.startswith("BadPC") else "32768"
+            context = str(context_size(self.name))
             self.app.server.load(model, context)
+            if len(self.history) == 2:
+                self.meter(0)
             for _ in range(MAX_STEPS):
                 reply = self.stream()
                 calls = reply.get("tool_calls")
@@ -580,9 +588,6 @@ class App:
             self.buttons[mode] = ttk.Button(top, text=text, width=20, takefocus=False,
                                             command=lambda m=mode: self.set_mode(m))
             self.buttons[mode].pack(side="right", padx=3)
-        self.bad_evil = tk.BooleanVar()
-        self.check = ttk.Checkbutton(top, text="Abliterated model", variable=self.bad_evil,
-                                     command=self.show)
         self.label = ttk.Label(top, text=self.folder)
         self.label.pack(side="left", padx=8)
 
@@ -607,6 +612,8 @@ class App:
         for (role, evil, bad), value in AGENTS.items():
             names = ("Bing", "Dum-E") if bad else ("Shodan", "Ultron") if evil else ("Google", "Jarvis")
             title = names[role == "Jarvis"]
+            if title == "Bing":
+                title = "Bing (Abliterated)"
             self.agents[role, evil, bad] = AgentTab(self, self.pages[role], title, *value)
         self.role = "Jarvis"
         self.show()
@@ -665,7 +672,7 @@ class App:
         if role in self.extra:
             return self.extra[role]
         bad = self.mode == "bad"
-        evil = self.bad_evil.get() if bad else self.mode == "abliterated"
+        evil = self.mode == "abliterated"
         return self.agents[role, evil, bad]
 
     def model_name(self, role):
@@ -697,13 +704,9 @@ class App:
 
     def show(self):
         bad = self.mode == "bad"
-        evil = self.bad_evil.get() if bad else self.mode == "abliterated"
+        evil = self.mode == "abliterated"
         for mode, button in self.buttons.items():
             button.state(["pressed" if mode == self.mode else "!pressed"])
-        if bad:
-            self.check.pack(side="right", padx=8)
-        else:
-            self.check.pack_forget()
         for role, (box, name, chat, close) in self.tabs.items():
             agent = self.agent(role)
             color = "white" if role == self.role else "#f0f0f0"
