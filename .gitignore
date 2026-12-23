@@ -1,0 +1,10 @@
+# Server log and Python cache
+*.log
+__pycache__/
+
+# AI model files and unfinished downloads
+*.gguf
+*.safetensors
+*.bin
+*.part
+models/**/.cache/
