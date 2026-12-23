@@ -1,6 +1,6 @@
 
 
-everything you need installed is Python to run this on windows
+when you first start it up it will install python inside the Ollama-But-Worse folder
 # Ollama But Worse
 
  - it has some bloat
