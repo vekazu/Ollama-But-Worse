@@ -17,7 +17,7 @@ del python.tar.gz
 echo Installing screen control packages...
 "python\python.exe" -m pip install --no-warn-script-location pyautogui pillow || goto failed
 echo.
-echo Done. Run start.bat
+echo Done.
 pause
 exit /b 0
 
